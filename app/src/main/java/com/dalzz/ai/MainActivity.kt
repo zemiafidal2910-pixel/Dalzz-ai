@@ -690,7 +690,6 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
     }
 }
 
-undefined
 
 @Composable
 private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
