@@ -5,6 +5,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI can use a persistent private keystore supplied through environment variables.
+// Local builds keep using Android's normal debug signing key.
+val stableStorePath = System.getenv("DALZZ_KEYSTORE_PATH")
+val stableStorePassword = System.getenv("DALZZ_KEYSTORE_PASSWORD")
+val stableKeyAlias = System.getenv("DALZZ_KEY_ALIAS")
+val stableKeyPassword = System.getenv("DALZZ_KEY_PASSWORD")
+val hasStableSigning = listOf(
+    stableStorePath,
+    stableStorePassword,
+    stableKeyAlias,
+    stableKeyPassword
+).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.dalzz.ai"
     compileSdk = 35
@@ -15,6 +28,22 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.1.0"
+    }
+
+    if (hasStableSigning) {
+        signingConfigs {
+            create("stable") {
+                storeFile = file(stableStorePath!!)
+                storePassword = stableStorePassword
+                keyAlias = stableKeyAlias
+                keyPassword = stableKeyPassword
+            }
+        }
+        buildTypes {
+            getByName("debug") {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
     }
 
     buildFeatures {
