@@ -26,11 +26,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle :app:assembleDebug
+      - name: Build and rename APK
+        run: gradle :app:prepareDebugApk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Dalzz-AI-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: dalzz-ai
+          path: app/build/outputs/apk/debug/dalzz-ai.apk
+          if-no-files-found: error
