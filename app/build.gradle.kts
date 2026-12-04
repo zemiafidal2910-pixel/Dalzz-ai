@@ -42,3 +42,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.6")
 }
+
+tasks.register("prepareDebugApk") {
+    dependsOn("assembleDebug")
+    doLast {
+        val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        val renamed = apk.resolveSibling("dalzz-ai.apk")
+        check(apk.exists()) { "Debug APK not found: ${apk.absolutePath}" }
+        apk.copyTo(renamed, overwrite = true)
+    }
+}
