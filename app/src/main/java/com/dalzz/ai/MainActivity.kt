@@ -255,13 +255,19 @@ private fun DalzzApp() {
                 busy = loading,
                 notice = notice,
                 onMode = { authMode = it; notice = "" },
-                onSubmit = { name, email, password ->
+                onSubmit = { name, username, identity, password ->
                     scope.launch {
                         loading = true
                         notice = ""
                         try {
-                            val body = JSONObject().put("email", email.trim()).put("password", password)
-                            if (authMode == "register") body.put("nama", name.trim())
+                            val body = JSONObject().put("password", password)
+                            if (authMode == "register") {
+                                body.put("nama", name.trim())
+                                    .put("username", username.trim().lowercase())
+                                    .put("email", identity.trim())
+                            } else {
+                                body.put("identifier", identity.trim())
+                            }
                             val result = api(if (authMode == "register") "/register" else "/login", "POST", payload = body)
                             val newToken = result.optString("token")
                             if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
@@ -415,10 +421,11 @@ private fun AuthScreen(
     busy: Boolean,
     notice: String,
     onMode: (String) -> Unit,
-    onSubmit: (String, String, String) -> Unit
+    onSubmit: (String, String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var identity by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     val register = mode == "register"
@@ -441,14 +448,19 @@ private fun AuthScreen(
             Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(if (register) "Buat akun" else "Selamat datang kembali", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 Text(if (register) "Daftar untuk mulai menggunakan DALZZ AI." else "Masuk untuk melanjutkan percakapan.", color = Muted, fontSize = 13.sp)
-                if (register) GlassInput(name, { name = it }, "Nama lengkap")
-                GlassInput(email, { email = it }, "Email", keyboard = KeyboardType.Email)
+                if (register) {
+                    GlassInput(name, { name = it }, "Nama lengkap")
+                    GlassInput(username, { username = it.lowercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(20) }, "Username (3–20 karakter)")
+                    GlassInput(identity, { identity = it }, "Email", keyboard = KeyboardType.Email)
+                } else {
+                    GlassInput(identity, { identity = it }, "Email atau username", keyboard = KeyboardType.Email)
+                }
                 GlassInput(password, { password = it }, "Password", password = !showPassword, trailing = {
                     Text(if (showPassword) "Sembunyikan" else "Lihat", color = Cyan, fontSize = 11.sp, modifier = Modifier.clickable { showPassword = !showPassword })
                 })
                 if (notice.isNotBlank()) Text(notice, color = Color(0xFFFFB4AB), fontSize = 12.sp)
                 GradientButton(if (busy) "Memproses..." else if (register) "Buat akun" else "Masuk", busy) {
-                    onSubmit(name, email, password)
+                    onSubmit(name, username, identity, password)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Text(if (register) "Sudah punya akun? " else "Belum punya akun? ", color = Muted, fontSize = 12.sp)
