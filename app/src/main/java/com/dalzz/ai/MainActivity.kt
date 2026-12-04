@@ -1,338 +1,633 @@
-
 package com.dalzz.ai
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.*
-import kotlinx.coroutines.*
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class Msg(val text: String, val user: Boolean)
+private const val API_BASE = "https://dalzz-ai-api.g74817014.workers.dev"
+
+private val Night = Color(0xFF070811)
+private val Panel = Color(0xCC171A2B)
+private val PanelStrong = Color(0xFF191C2D)
+private val Violet = Color(0xFF9B7BFF)
+private val Cyan = Color(0xFF62D9F5)
+private val Ink = Color(0xFFF6F4FF)
+private val Muted = Color(0xFF9A9CB2)
+private val Line = Color(0x33FFFFFF)
+
+private object SessionStore {
+    @Suppress("DEPRECATION")
+    private fun prefs(context: android.content.Context) =
+        EncryptedSharedPreferences.create(
+            context,
+            "dalzz_secure_session",
+            MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+
+    fun read(context: android.content.Context): String? =
+        runCatching { prefs(context).getString("token", null) }.getOrNull()
+
+    fun save(context: android.content.Context, token: String) {
+        prefs(context).edit().putString("token", token).apply()
+    }
+
+    fun clear(context: android.content.Context) {
+        runCatching { prefs(context).edit().remove("token").apply() }
+    }
+}
+
+private suspend fun api(
+    path: String,
+    method: String = "GET",
+    token: String? = null,
+    payload: JSONObject? = null
+): JSONObject = withContext(Dispatchers.IO) {
+    val connection = (URL(API_BASE + path).openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = 20000
+        readTimeout = 60000
+        setRequestProperty("Accept", "application/json")
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
+        if (payload != null) doOutput = true
+    }
+
+    try {
+        if (payload != null) {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        }
+        val status = connection.responseCode
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val result = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        if (status !in 200..299 || !result.optBoolean("success", false)) {
+            val message = result.optString("message")
+                .ifBlank { result.optJSONObject("error")?.optString("message") }
+                .ifBlank { "Permintaan gagal (HTTP $status)." }
+            throw IllegalStateException(message)
+        }
+        result
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private data class ChatItem(val id: String, val title: String, val updated: String)
+private data class ChatMessage(val content: String, val role: String)
+private data class PackageItem(val id: String, val name: String, val amount: Int, val limit: Int, val tier: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                App()
+        window.statusBarColor = android.graphics.Color.rgb(7, 8, 17)
+        window.navigationBarColor = android.graphics.Color.rgb(7, 8, 17)
+        setContent { DalzzTheme { DalzzApp() } }
+    }
+}
+
+@Composable
+private fun DalzzTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Violet,
+            secondary = Cyan,
+            background = Night,
+            surface = PanelStrong,
+            onPrimary = Color.White,
+            onBackground = Ink,
+            onSurface = Ink
+        ),
+        content = content
+    )
+}
+
+@Composable
+private fun DalzzApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var token by remember { mutableStateOf(SessionStore.read(context)) }
+    var user by remember { mutableStateOf(JSONObject()) }
+    var authMode by remember { mutableStateOf("login") }
+    var tab by remember { mutableStateOf("Chat") }
+    var loading by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var chats by remember { mutableStateOf(listOf<ChatItem>()) }
+    var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
+    var activeChatId by remember { mutableStateOf<String?>(null) }
+    var activeChatTitle by remember { mutableStateOf("Chat Baru") }
+    var packages by remember { mutableStateOf(listOf<PackageItem>()) }
+    var paymentInfo by remember { mutableStateOf("") }
+    var usage by remember { mutableStateOf(JSONObject()) }
+
+    suspend fun refreshHome(currentToken: String) {
+        val me = api("/me", token = currentToken).optJSONObject("user") ?: JSONObject()
+        val chatRows = api("/chats", token = currentToken).optJSONArray("chats") ?: JSONArray()
+        val packageRows = api("/packages").optJSONArray("packages") ?: JSONArray()
+        val usageData = api("/usage", token = currentToken).optJSONObject("usage") ?: JSONObject()
+        user = me
+        chats = (0 until chatRows.length()).mapNotNull { index ->
+            val row = chatRows.optJSONObject(index) ?: return@mapNotNull null
+            ChatItem(row.optString("id"), row.optString("title", "Chat Baru"), row.optString("updated_at"))
+        }
+        packages = (0 until packageRows.length()).mapNotNull { index ->
+            val row = packageRows.optJSONObject(index) ?: return@mapNotNull null
+            PackageItem(row.optString("id"), row.optString("name"), row.optInt("amount"), row.optInt("limit"), row.optString("tier", ""))
+        }
+        usage = usageData
+    }
+
+    LaunchedEffect(token) {
+        val current = token
+        if (!current.isNullOrBlank()) {
+            loading = true
+            try {
+                refreshHome(current)
+                if (activeChatId == null && chats.isNotEmpty()) {
+                    val first = chats.first()
+                    val chat = api("/chat/${first.id}", token = current).optJSONObject("chat")
+                    activeChatId = first.id
+                    activeChatTitle = first.title
+                    val rows = chat?.optJSONArray("messages") ?: JSONArray()
+                    messages = (0 until rows.length()).mapNotNull { i ->
+                        val m = rows.optJSONObject(i) ?: return@mapNotNull null
+                        ChatMessage(m.optString("content"), m.optString("role"))
+                    }
+                }
+            } catch (e: Exception) {
+                notice = e.message ?: "Gagal memuat akun."
+                if (notice.contains("Token", true) || notice.contains("Sesi", true) || notice.contains("login", true)) {
+                    SessionStore.clear(context)
+                    token = null
+                }
+            } finally { loading = false }
+        }
+    }
+
+    fun logout() {
+        val current = token
+        scope.launch {
+            runCatching { if (current != null) api("/logout", "POST", current, JSONObject()) }
+            SessionStore.clear(context)
+            token = null
+            user = JSONObject()
+            chats = emptyList()
+            messages = emptyList()
+            activeChatId = null
+            tab = "Chat"
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.linearGradient(listOf(Color(0xFF090A18), Color(0xFF11102A), Color(0xFF070811)))
+        )
+    ) {
+        AmbientGlow(Modifier.align(Alignment.TopEnd))
+        if (token.isNullOrBlank()) {
+            AuthScreen(
+                mode = authMode,
+                busy = loading,
+                notice = notice,
+                onMode = { authMode = it; notice = "" },
+                onSubmit = { name, email, password ->
+                    scope.launch {
+                        loading = true
+                        notice = ""
+                        try {
+                            val body = JSONObject().put("email", email.trim()).put("password", password)
+                            if (authMode == "register") body.put("nama", name.trim())
+                            val result = api(if (authMode == "register") "/register" else "/login", "POST", payload = body)
+                            val newToken = result.optString("token")
+                            if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
+                            SessionStore.save(context, newToken)
+                            token = newToken
+                        } catch (e: Exception) {
+                            notice = e.message ?: "Tidak dapat masuk."
+                        } finally { loading = false }
+                    }
+                }
+            )
+        } else {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                TopHeader(
+                    title = if (tab == "Chat" && activeChatId != null) activeChatTitle else "DALZZ AI",
+                    subtitle = "${user.optString("nama", "Pengguna")}  ·  ${user.optString("tier", "Free")}",
+                    onNewChat = {
+                        val current = token ?: return@TopHeader
+                        scope.launch {
+                            loading = true
+                            try {
+                                val result = api("/chats", "POST", current, JSONObject().put("title", "Chat Baru"))
+                                val chat = result.optJSONObject("chat") ?: JSONObject()
+                                activeChatId = chat.optString("id")
+                                activeChatTitle = chat.optString("title", "Chat Baru")
+                                messages = emptyList()
+                                tab = "Chat"
+                                refreshHome(current)
+                            } catch (e: Exception) { notice = e.message ?: "Gagal membuat chat." }
+                            finally { loading = false }
+                        }
+                    },
+                    onProfile = { tab = "Profil" }
+                )
+                AnimatedVisibility(visible = notice.isNotBlank()) {
+                    Text(notice, color = Color(0xFFFFB4AB), modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+                }
+                when (tab) {
+                    "Chat" -> ChatScreen(
+                        messages = messages,
+                        busy = loading,
+                        onSend = { text ->
+                            val current = token ?: return@ChatScreen
+                            scope.launch {
+                                if (activeChatId == null) {
+                                    try {
+                                        val created = api("/chats", "POST", current, JSONObject().put("title", text.take(45)))
+                                        activeChatId = created.optJSONObject("chat")?.optString("id")
+                                    } catch (e: Exception) { notice = e.message ?: "Gagal membuat chat."; return@launch }
+                                }
+                                val chatId = activeChatId ?: return@launch
+                                messages = messages + ChatMessage(text, "user")
+                                loading = true
+                                notice = ""
+                                try {
+                                    val response = api("/chat", "POST", current, JSONObject().put("chat_id", chatId).put("message", text))
+                                    messages = messages + ChatMessage(response.optString("message", "Tidak ada jawaban."), "assistant")
+                                    refreshHome(current)
+                                } catch (e: Exception) {
+                                    messages = messages + ChatMessage(e.message ?: "Terjadi kesalahan.", "assistant")
+                                } finally { loading = false }
+                            }
+                        },
+                        onHistory = { tab = "Riwayat" }
+                    )
+                    "Riwayat" -> HistoryScreen(
+                        chats = chats,
+                        onOpen = { item ->
+                            val current = token ?: return@HistoryScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    val chat = api("/chat/${item.id}", token = current).optJSONObject("chat") ?: JSONObject()
+                                    val rows = chat.optJSONArray("messages") ?: JSONArray()
+                                    messages = (0 until rows.length()).mapNotNull { i ->
+                                        val m = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        ChatMessage(m.optString("content"), m.optString("role"))
+                                    }
+                                    activeChatId = item.id
+                                    activeChatTitle = item.title
+                                    tab = "Chat"
+                                } catch (e: Exception) { notice = e.message ?: "Gagal membuka chat." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    "Paket" -> PackagesScreen(
+                        packages = packages,
+                        paymentInfo = paymentInfo,
+                        onBuy = { item ->
+                            val current = token ?: return@PackagesScreen
+                            scope.launch {
+                                loading = true
+                                paymentInfo = ""
+                                try {
+                                    val result = api("/payments/create", "POST", current, JSONObject().put("package_id", item.id))
+                                    val payment = result.optJSONObject("payment") ?: JSONObject()
+                                    paymentInfo = "Tagihan ${payment.optString("package_name")} berhasil dibuat.\nNominal: Rp${payment.optInt("total_amount")}\nStatus: ${payment.optString("status")}\nQR: ${payment.optString("qr_string").ifBlank { payment.optString("qr_url") }}"
+                                } catch (e: Exception) { paymentInfo = e.message ?: "Gagal membuat pembayaran." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    else -> ProfileScreen(
+                        user = user,
+                        usage = usage,
+                        onLogout = ::logout,
+                        onRefresh = {
+                            val current = token ?: return@ProfileScreen
+                            scope.launch {
+                                loading = true
+                                try { refreshHome(current) } catch (e: Exception) { notice = e.message ?: "Gagal memperbarui." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                }
+                BottomDock(selected = tab, onSelect = { tab = it })
+            }
+        }
+        if (loading && token.isNullOrBlank()) {
+            CircularProgressIndicator(Modifier.align(Alignment.BottomCenter).padding(24.dp), color = Cyan)
+        }
+    }
+}
+
+@Composable
+private fun AmbientGlow(modifier: Modifier = Modifier) {
+    Box(modifier.size(220.dp).background(
+        Brush.radialGradient(listOf(Color(0x339B7BFF), Color.Transparent)),
+        CircleShape
+    ))
+}
+
+@Composable
+private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(26.dp))
+            .background(Brush.linearGradient(listOf(Color(0xCC25263B), Color(0xAA121525))))
+            .border(1.dp, Line, RoundedCornerShape(26.dp))
+            .then(modifier),
+        content = content
+    )
+}
+
+@Composable
+private fun AuthScreen(
+    mode: String,
+    busy: Boolean,
+    notice: String,
+    onMode: (String) -> Unit,
+    onSubmit: (String, String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    val register = mode == "register"
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            Modifier.size(76.dp).clip(RoundedCornerShape(25.dp))
+                .background(Brush.linearGradient(listOf(Violet, Cyan))),
+            contentAlignment = Alignment.Center
+        ) { Text("D", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black) }
+        Spacer(Modifier.height(22.dp))
+        Text("DALZZ AI", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text("Your intelligent workspace", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(28.dp))
+        GlassCard(Modifier.fillMaxWidth().padding(1.dp)) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(if (register) "Buat akun" else "Selamat datang kembali", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text(if (register) "Daftar untuk mulai menggunakan DALZZ AI." else "Masuk untuk melanjutkan percakapan.", color = Muted, fontSize = 13.sp)
+                if (register) GlassInput(name, { name = it }, "Nama lengkap")
+                GlassInput(email, { email = it }, "Email", keyboard = KeyboardType.Email)
+                GlassInput(password, { password = it }, "Password", password = !showPassword, trailing = {
+                    Text(if (showPassword) "Sembunyikan" else "Lihat", color = Cyan, fontSize = 11.sp, modifier = Modifier.clickable { showPassword = !showPassword })
+                })
+                if (notice.isNotBlank()) Text(notice, color = Color(0xFFFFB4AB), fontSize = 12.sp)
+                GradientButton(if (busy) "Memproses..." else if (register) "Buat akun" else "Masuk", busy) {
+                    onSubmit(name, email, password)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (register) "Sudah punya akun? " else "Belum punya akun? ", color = Muted, fontSize = 12.sp)
+                    Text(if (register) "Masuk" else "Daftar", color = Cyan, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.clickable { onMode(if (register) "login" else "register") })
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("Secure account · DALZZ AI", color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun GlassInput(
+    value: String,
+    onValue: (String) -> Unit,
+    label: String,
+    keyboard: KeyboardType = KeyboardType.Text,
+    password: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, color = Muted, fontSize = 12.sp)
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(Color(0x66101220)).border(1.dp, Line, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValue,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+                textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp)
+            )
+            trailing?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun GradientButton(text: String, busy: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp))
+            .background(Brush.horizontalGradient(listOf(Violet, Color(0xFF5B9CEB), Cyan)))
+            .clickable(enabled = !busy, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(21.dp), color = Color.White, strokeWidth = 2.dp)
+        else Text(text, color = Color.White, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun TopHeader(title: String, subtitle: String, onNewChat: () -> Unit, onProfile: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(subtitle, color = Muted, fontSize = 11.sp, maxLines = 1)
+        }
+        DockAction("New", onNewChat)
+        Spacer(Modifier.width(8.dp))
+        DockAction("Akun", onProfile)
+    }
+}
+
+@Composable
+private fun DockAction(text: String, onClick: () -> Unit) {
+    Text(text, color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(13.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(13.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp))
+}
+
+@Composable
+private fun ChatScreen(
+    messages: List<ChatMessage>,
+    busy: Boolean,
+    onSend: (String) -> Unit,
+    onHistory: () -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().weight(1f).padding(horizontal = 16.dp)) {
+        if (messages.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text("Apa yang ingin kamu buat?", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Tanyakan ide, belajar, coding, dan lainnya.", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(22.dp))
+                listOf("Bantu buat aplikasi Android", "Jelaskan konsep yang sulit", "Buat ide proyek kreatif").forEach { prompt ->
+                    Text(prompt, color = Ink, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(16.dp)).clickable { input = prompt }.padding(15.dp))
+                }
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(messages) { message ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.role == "user") Arrangement.End else Arrangement.Start) {
+                        Text(message.content, color = Ink, fontSize = 14.sp, lineHeight = 21.sp,
+                            modifier = Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(19.dp))
+                                .background(if (message.role == "user") Color(0xFF6653B5) else Panel)
+                                .border(1.dp, Line, RoundedCornerShape(19.dp)).padding(14.dp))
+                    }
+                }
+            }
+        }
+        if (busy) Text("DALZZ AI sedang berpikir...", color = Cyan, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(22.dp))
+                .background(Panel).border(1.dp, Line, RoundedCornerShape(22.dp)).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 10.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
+                decorationBox = { inner -> Box { if (input.isBlank()) Text("Tulis pesan...", color = Muted, fontSize = 14.sp); inner() } }
+            )
+            Text("Kirim", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Brush.horizontalGradient(listOf(Violet, Cyan))).clickable(enabled = input.isNotBlank() && !busy) { val text = input.trim(); input = ""; onSend(text) }.padding(horizontal = 17.dp, vertical = 13.dp))
+        }
+    }
+}
+
+@Composable
+private fun HistoryScreen(chats: List<ChatItem>, onOpen: (ChatItem) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Text("Riwayat percakapan", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Percakapan tersimpan di akun DALZZ AI.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 16.dp))
+        if (chats.isEmpty()) Text("Belum ada percakapan.", color = Muted)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(chats) { chat ->
+                GlassCard(Modifier.fillMaxWidth().clickable { onOpen(chat) }) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(chat.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(chat.updated, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun App() {
-    var input by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-
-    var base by remember {
-        mutableStateOf("https://dalzz-assistant-api.ridancok.workers.dev")
-    }
-
-    var endpoint by remember { mutableStateOf("/chat") }
-    var settings by remember { mutableStateOf(false) }
-
-    val msgs = remember { mutableStateListOf<Msg>() }
-    val scope = rememberCoroutineScope()
-
-    val bg = Color(0xFF080910)
-    val glass = Color(0xFF171927)
-    val purple = Color(0xFF9670FF)
-    val white = Color(0xFFF5F4FF)
-    val muted = Color(0xFF9293A8)
-
-    fun send(t: String) {
-        if (t.isBlank() || busy) return
-
-        msgs.add(Msg(t.trim(), true))
-        input = ""
-        busy = true
-
-        val snapshot = msgs.toList()
-
-        scope.launch {
-            try {
-                val reply = withContext(Dispatchers.IO) {
-                    val cleanBase = base.trim().removeSuffix("/")
-                    val cleanEndpoint = endpoint.trim().removePrefix("/")
-
-                    val urlString = if (endpoint.trim().startsWith("http")) {
-                        endpoint.trim()
-                    } else {
-                        "$cleanBase/$cleanEndpoint"
-                    }
-
-                    val c = URL(urlString).openConnection() as HttpURLConnection
-                    c.requestMethod = "POST"
-                    c.connectTimeout = 20000
-                    c.readTimeout = 60000
-                    c.doOutput = true
-                    c.setRequestProperty("Content-Type", "application/json")
-
-                    val a = org.json.JSONArray()
-
-                    snapshot.forEach {
-                        a.put(
-                            JSONObject()
-                                .put("role", if (it.user) "user" else "assistant")
-                                .put("content", it.text)
-                        )
-                    }
-
-                    val payload = JSONObject()
-                        .put("message", t)
-                        .put("messages", a)
-
-                    c.outputStream.use {
-                        it.write(payload.toString().toByteArray(Charsets.UTF_8))
-                    }
-
-                    val responseCode = c.responseCode
-
-                    val stream = if (responseCode in 200..299) {
-                        c.inputStream
-                    } else {
-                        c.errorStream
-                    }
-
-                    val body = stream.bufferedReader().use { it.readText() }
-
-                    if (responseCode !in 200..299) {
-                        throw Exception(body)
-                    }
-
-                    val j = JSONObject(body)
-
-                    j.optString("reply")
-                        .ifBlank {
-                            j.optString("response")
-                                .ifBlank {
-                                    j.optString("answer")
-                                        .ifBlank {
-                                            j.optString("text")
-                                        }
-                                }
+private fun PackagesScreen(packages: List<PackageItem>, paymentInfo: String, onBuy: (PackageItem) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Text("Paket & pembayaran", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Pilih paket untuk menambah akses DALZZ AI.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 15.dp))
+        if (paymentInfo.isNotBlank()) GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Text(paymentInfo, color = Cyan, fontSize = 12.sp, modifier = Modifier.padding(15.dp))
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+            items(packages) { item ->
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(item.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Limit: ${item.limit} pesan", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Rp${item.amount}", color = Cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            DockAction("Beli", onClick = { onBuy(item) })
                         }
-                        .ifBlank { body }
+                    }
                 }
-
-                msgs.add(Msg(reply, false))
-
-            } catch (e: Exception) {
-                msgs.add(
-                    Msg(
-                        "Koneksi gagal: ${e.message ?: "error"}",
-                        false
-                    )
-                )
-            } finally {
-                busy = false
             }
         }
     }
+}
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(bg)
-            .padding(14.dp)
-    ) {
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "✦ Dalzz AI",
-                Modifier.weight(1f),
-                color = white,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Text(
-                "⚙",
-                color = white,
-                modifier = Modifier.clickable {
-                    settings = true
-                }
-            )
+@Composable
+private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> Unit, onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Pengaturan akun", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(user.optString("nama", "Pengguna"), color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(user.optString("email"), color = Muted, fontSize = 12.sp)
+                Text("Role: ${user.optString("role", "user")}  ·  Paket: ${user.optString("tier", "Free")}", color = Cyan, fontSize = 12.sp)
+            }
         }
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("Penggunaan", color = Ink, fontWeight = FontWeight.Bold)
+                Text("Terpakai: ${usage.optInt("used")} / ${if (usage.isNull("limit") || usage.opt("limit") == JSONObject.NULL) "Unlimited" else usage.optInt("limit")}", color = Muted, fontSize = 13.sp)
+                Text("Sisa: ${if (usage.isNull("remaining") || usage.opt("remaining") == JSONObject.NULL) "Unlimited" else usage.optInt("remaining")}", color = Cyan, fontSize = 13.sp)
+            }
+        }
+        DockAction("Perbarui data akun", onRefresh)
+        Spacer(Modifier.weight(1f))
+        GradientButton("Keluar dari akun") { onLogout() }
+    }
+}
 
-        if (msgs.isEmpty()) {
-
+@Composable
+private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(22.dp)).background(Color(0xDD171A2B))
+            .border(1.dp, Line, RoundedCornerShape(22.dp)).padding(5.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        listOf("Chat", "Riwayat", "Paket", "Profil").forEach { item ->
             Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.Center,
+                Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                    .background(if (selected == item) Color(0x665D50A2) else Color.Transparent)
+                    .clickable { onSelect(item) }.padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-
-                Text(
-                    "Halo, saya Dalzz AI",
-                    color = white,
-                    fontSize = 26.sp
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    "Asisten cerdas untuk ide dan kreativitas",
-                    color = muted
-                )
-
-                Spacer(Modifier.height(20.dp))
-
-                listOf(
-                    "Buatkan kode aplikasi",
-                    "Jelaskan sesuatu",
-                    "Bantu menulis",
-                    "Cari ide kreatif"
-                ).forEach {
-                    Text(
-                        it,
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(6.dp)
-                            .background(glass, RoundedCornerShape(15.dp))
-                            .clickable { input = it }
-                            .padding(16.dp),
-                        color = white
-                    )
-                }
-            }
-
-        } else {
-
-            LazyColumn(
-                Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(msgs) { m ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (m.user) {
-                            Arrangement.End
-                        } else {
-                            Arrangement.Start
-                        }
-                    ) {
-                        Text(
-                            m.text,
-                            Modifier
-                                .widthIn(max = 320.dp)
-                                .background(
-                                    if (m.user) purple else glass,
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .padding(15.dp),
-                            color = white
-                        )
-                    }
-                }
+                Text(item, color = if (selected == item) Cyan else Muted, fontSize = 11.sp, fontWeight = if (selected == item) FontWeight.Bold else FontWeight.Normal)
             }
         }
-
-        if (busy) {
-            Text(
-                "Dalzz AI sedang berpikir...",
-                color = muted
-            )
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(glass, RoundedCornerShape(24.dp))
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-
-            BasicTextField(
-                input,
-                { input = it },
-                Modifier.weight(1f),
-                textStyle = TextStyle(
-                    color = white,
-                    fontSize = 16.sp
-                ),
-                decorationBox = { inner ->
-                    Box {
-                        if (input.isEmpty()) {
-                            Text(
-                                "Tanyakan sesuatu...",
-                                color = muted
-                            )
-                        }
-                        inner()
-                    }
-                }
-            )
-
-            Text(
-                " ↑ ",
-                Modifier.clickable {
-                    send(input)
-                },
-                color = white,
-                fontSize = 22.sp
-            )
-        }
-    }
-
-    if (settings) {
-        AlertDialog(
-            onDismissRequest = { settings = false },
-            containerColor = glass,
-            title = {
-                Text("API settings", color = white)
-            },
-            text = {
-                Column {
-                    Text("Base URL", color = muted)
-
-                    BasicTextField(
-                        base,
-                        { base = it },
-                        textStyle = TextStyle(color = white),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp)
-                    )
-
-                    Text("Endpoint", color = muted)
-
-                    BasicTextField(
-                        endpoint,
-                        { endpoint = it },
-                        textStyle = TextStyle(color = white),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp)
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { settings = false }
-                ) {
-                    Text("Done")
-                }
-            }
-        )
     }
 }
