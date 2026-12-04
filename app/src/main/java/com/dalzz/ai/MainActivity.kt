@@ -269,6 +269,7 @@ private fun DalzzApp() {
                 AnimatedVisibility(visible = notice.isNotBlank()) {
                     Text(notice, color = Color(0xFFFFB4AB), modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
                 }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
                     "Chat" -> ChatScreen(
                         messages = messages,
@@ -348,6 +349,7 @@ private fun DalzzApp() {
                             }
                         }
                     )
+                }
                 }
                 BottomDock(selected = tab, onSelect = { tab = it })
             }
@@ -503,7 +505,7 @@ private fun ChatScreen(
     onHistory: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().weight(1f).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (messages.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text("Apa yang ingin kamu buat?", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
