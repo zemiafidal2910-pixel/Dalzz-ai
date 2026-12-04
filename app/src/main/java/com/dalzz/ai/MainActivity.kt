@@ -398,19 +398,38 @@ private fun DalzzApp() {
 
 @Composable
 private fun AmbientGlow(modifier: Modifier = Modifier) {
-    Box(modifier.size(220.dp).background(
-        Brush.radialGradient(listOf(Color(0x339B7BFF), Color.Transparent)),
-        CircleShape
-    ))
+    Box(modifier.size(300.dp)) {
+        Box(Modifier.fillMaxSize().background(
+            Brush.radialGradient(listOf(Color(0x559B7BFF), Color(0x229B7BFF), Color.Transparent)),
+            CircleShape
+        ))
+        Box(Modifier.align(Alignment.TopEnd).padding(34.dp).size(150.dp).background(
+            Brush.radialGradient(listOf(Color(0x4462D9F5), Color.Transparent)),
+            CircleShape
+        ))
+    }
 }
 
 @Composable
 private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(28.dp)
     Column(
-        modifier.clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(listOf(Color(0xCC25263B), Color(0xAA121525))))
-            .border(1.dp, Line, RoundedCornerShape(26.dp))
-            .then(modifier),
+        modifier = modifier
+            .then(Modifier)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xDD292B45), Color(0xBB171B30), Color(0xAA101525))
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(Color(0x88FFFFFF), Color(0x227C8BFF), Color(0x3362D9F5), Color(0x22FFFFFF))
+                ),
+                shape = shape
+            )
+            .padding(1.dp),
         content = content
     )
 }
@@ -520,23 +539,39 @@ private fun GradientButton(text: String, busy: Boolean = false, onClick: () -> U
 @Composable
 private fun TopHeader(title: String, subtitle: String, onNewChat: () -> Unit, onProfile: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            Modifier.size(44.dp).clip(RoundedCornerShape(15.dp))
+                .background(Brush.linearGradient(listOf(Violet, Color(0xFF6B8BFF), Cyan)))
+                .border(1.dp, Color(0x88FFFFFF), RoundedCornerShape(15.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("D", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Black)
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(title, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(subtitle, color = Muted, fontSize = 11.sp, maxLines = 1)
         }
-        DockAction("New", onNewChat)
-        Spacer(Modifier.width(8.dp))
+        DockAction("＋", onNewChat)
+        Spacer(Modifier.width(7.dp))
         DockAction("Akun", onProfile)
     }
 }
 
 @Composable
 private fun DockAction(text: String, onClick: () -> Unit) {
-    Text(text, color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(13.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(13.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp))
+    Box(
+        Modifier.clip(RoundedCornerShape(15.dp))
+            .background(Brush.linearGradient(listOf(Color(0xAA343750), Color(0x66171C30))))
+            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp)
+    ) {
+        Text(text, color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
 }
 
 @Composable
@@ -655,22 +690,30 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
     }
 }
 
+undefined
+
 @Composable
 private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
+    val items = listOf("Chat", "Riwayat", "Paket", "Profil")
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(22.dp)).background(Color(0xDD171A2B))
-            .border(1.dp, Line, RoundedCornerShape(22.dp)).padding(5.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(Brush.linearGradient(listOf(Color(0xEE292C45), Color(0xE6111528))))
+            .border(1.dp, Brush.linearGradient(listOf(Color(0x77FFFFFF), Color(0x2262D9F5))), RoundedCornerShape(26.dp))
+            .padding(6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-        listOf("Chat", "Riwayat", "Paket", "Profil").forEach { item ->
+        items.forEach { item ->
+            val active = selected == item
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                    .background(if (selected == item) Color(0x665D50A2) else Color.Transparent)
-                    .clickable { onSelect(item) }.padding(vertical = 10.dp),
+                Modifier.weight(1f).clip(RoundedCornerShape(19.dp))
+                    .background(if (active) Brush.linearGradient(listOf(Color(0x886C5CC5), Color(0x6655B8D8))) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .border(if (active) 1.dp else 0.dp, if (active) Color(0x55FFFFFF) else Color.Transparent, RoundedCornerShape(19.dp))
+                    .clickable { onSelect(item) }.padding(vertical = 11.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(item, color = if (selected == item) Cyan else Muted, fontSize = 11.sp, fontWeight = if (selected == item) FontWeight.Bold else FontWeight.Normal)
+                Text(item, color = if (active) Color.White else Muted, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                if (active) Spacer(Modifier.padding(top = 4.dp).width(15.dp).height(2.dp).clip(CircleShape).background(Cyan))
             }
         }
     }
