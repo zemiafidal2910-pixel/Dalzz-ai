@@ -11,9 +11,7 @@
     <path
         android:fillColor="#55E6FF"
         android:pathData="M78,17 L82,27 L92,31 L82,35 L78,45 L74,35 L64,31 L74,27 Z" />
-    <circle
+    <path
         android:fillColor="#A78BFA"
-        android:cx="77"
-        android:cy="78"
-        android:radius="5" />
+        android:pathData="M77,73 A5,5 0,1 0,77 83 A5,5 0,1 0,77 73 Z" />
 </vector>
