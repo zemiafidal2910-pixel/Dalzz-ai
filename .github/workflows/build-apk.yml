@@ -26,6 +26,24 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Configure persistent APK signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DALZZ_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.DALZZ_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.DALZZ_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.DALZZ_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Configure DALZZ_KEYSTORE_BASE64, DALZZ_KEYSTORE_PASSWORD, DALZZ_KEY_ALIAS, and DALZZ_KEY_PASSWORD in repository Actions secrets."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/dalzz-signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/dalzz-signing/dalzz-ai.jks"
+          echo "DALZZ_KEYSTORE_PATH=$RUNNER_TEMP/dalzz-signing/dalzz-ai.jks" >> "$GITHUB_ENV"
+          echo "DALZZ_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "DALZZ_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "DALZZ_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build and rename APK
         run: gradle :app:prepareDebugApk
 
