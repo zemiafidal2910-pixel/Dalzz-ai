@@ -842,7 +842,7 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(user.optString("nama", "Pengguna"), color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(user.optString("email"), color = Muted, fontSize = 12.sp)
-                Text("Role: ${user.optString("role", "user")}  ·  Paket: ${user.optString("tier", "Free")}", color = Cyan, fontSize = 12.sp)
+                Text("Role: ${if (user.optString("role") == "owner") "owner" else if (user.optInt("akses_admin") == 1) "admin" else "user"}  ·  Paket: ${user.optString("tier", "Free")}", color = Cyan, fontSize = 12.sp)
             }
         }
         GlassCard(Modifier.fillMaxWidth()) {
