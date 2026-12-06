@@ -1,6 +1,13 @@
 package com.dalzz.ai
 
 import android.os.Bundle
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +45,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,15 +53,36 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val API_BASE = "https://dalzz-ai-api.g74817014.workers.dev"
+private const val DALZZ_NOTIFICATION_CHANNEL = "dalzz_updates"
+private const val DALZZ_NOTIFICATION_PERMISSION_REQUEST = 4102
+
+private fun showDalzzNotification(context: android.content.Context, item: AppNotification) {
+    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+    val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
+    val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder(context, DALZZ_NOTIFICATION_CHANNEL)
+    } else {
+        @Suppress("DEPRECATION")
+        Notification.Builder(context)
+    }
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(item.title.ifBlank { "DALZZ AI" })
+        .setContentText(item.body)
+        .setStyle(Notification.BigTextStyle().bigText(item.body))
+        .setAutoCancel(true)
+        .setCategory(Notification.CATEGORY_MESSAGE)
+        .build()
+    manager.notify(item.id.hashCode(), notification)
+}
 
 private val Night = Color(0xFF070811)
-private val Panel = Color(0xCC171A2B)
-private val PanelStrong = Color(0xFF191C2D)
-private val Violet = Color(0xFF9B7BFF)
-private val Cyan = Color(0xFF62D9F5)
-private val Ink = Color(0xFFF6F4FF)
-private val Muted = Color(0xFF9A9CB2)
-private val Line = Color(0x33FFFFFF)
+internal val Panel = Color(0xCC171A2B)
+internal val PanelStrong = Color(0xFF191C2D)
+internal val Violet = Color(0xFF9B7BFF)
+internal val Cyan = Color(0xFF62D9F5)
+internal val Ink = Color(0xFFF6F4FF)
+internal val Muted = Color(0xFF9A9CB2)
+internal val Line = Color(0x33FFFFFF)
 
 private object SessionStore {
     private const val ALIAS = "dalzz_ai_session_key"
@@ -143,10 +172,26 @@ private data class ChatMessage(val content: String, val role: String)
 private data class PackageItem(val id: String, val name: String, val amount: Int, val limit: Int, val tier: String)
 
 class MainActivity : ComponentActivity() {
+    private fun createDalzzNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                DALZZ_NOTIFICATION_CHANNEL,
+                "Notifikasi DALZZ AI",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Pesan baru dan pembaruan akun DALZZ AI" }
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(7, 8, 17)
         window.navigationBarColor = android.graphics.Color.rgb(7, 8, 17)
+        createDalzzNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), DALZZ_NOTIFICATION_PERMISSION_REQUEST)
+        }
         setContent { DalzzTheme { DalzzApp() } }
     }
 }
@@ -174,6 +219,7 @@ private fun DalzzApp() {
     var token by remember { mutableStateOf(SessionStore.read(context)) }
     var user by remember { mutableStateOf(JSONObject()) }
     var authMode by remember { mutableStateOf("login") }
+    var pendingOtpEmail by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("Chat") }
     var loading by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -184,6 +230,14 @@ private fun DalzzApp() {
     var packages by remember { mutableStateOf(listOf<PackageItem>()) }
     var paymentInfo by remember { mutableStateOf("") }
     var usage by remember { mutableStateOf(JSONObject()) }
+    var globalMessages by remember { mutableStateOf(listOf<SocialMessage>()) }
+    var dmConversations by remember { mutableStateOf(listOf<DmConversation>()) }
+    var dmUsers by remember { mutableStateOf(listOf<DmUser>()) }
+    var dmMessages by remember { mutableStateOf(listOf<SocialMessage>()) }
+    var activeDmId by remember { mutableStateOf<String?>(null) }
+    var notifications by remember { mutableStateOf(listOf<AppNotification>()) }
+    var hasLoadedNotifications by remember { mutableStateOf(false) }
+    var unreadNotifications by remember { mutableStateOf(0) }
 
     suspend fun refreshHome(currentToken: String) {
         val me = api("/me", token = currentToken).optJSONObject("user") ?: JSONObject()
@@ -202,12 +256,50 @@ private fun DalzzApp() {
         usage = usageData
     }
 
+    suspend fun refreshSocial(currentToken: String) {
+        val globalRows = api("/global-chat/messages", token = currentToken).optJSONArray("messages") ?: JSONArray()
+        globalMessages = (0 until globalRows.length()).mapNotNull { i ->
+            val row = globalRows.optJSONObject(i) ?: return@mapNotNull null
+            SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+        }
+        val dmRows = api("/dm/conversations", token = currentToken).optJSONArray("conversations") ?: JSONArray()
+        dmConversations = (0 until dmRows.length()).mapNotNull { i ->
+            val row = dmRows.optJSONObject(i) ?: return@mapNotNull null
+            DmConversation(row.optString("id"), row.optString("peer_id"), row.optString("peer_name"),
+                row.optString("last_message"), row.optInt("unread_count"))
+        }
+        val noticeResult = api("/notifications", token = currentToken)
+        val noticeRows = noticeResult.optJSONArray("notifications") ?: JSONArray()
+        val latestNotifications = (0 until noticeRows.length()).mapNotNull { i ->
+            val row = noticeRows.optJSONObject(i) ?: return@mapNotNull null
+            AppNotification(row.optString("id"), row.optString("type"), row.optString("title"),
+                row.optString("body"), row.optString("created_at"), row.optInt("is_read") == 1)
+        }
+        if (hasLoadedNotifications) {
+            val knownIds = notifications.map { it.id }.toSet()
+            latestNotifications.filter { it.id !in knownIds }.forEach { showDalzzNotification(context, it) }
+        }
+        notifications = latestNotifications
+        hasLoadedNotifications = true
+        unreadNotifications = noticeResult.optInt("unread_count")
+    }
+
+    LaunchedEffect(token) {
+        val current = token ?: return@LaunchedEffect
+        while (true) {
+            delay(30_000)
+            runCatching { refreshSocial(current) }
+        }
+    }
+
     LaunchedEffect(token) {
         val current = token
         if (!current.isNullOrBlank()) {
             loading = true
             try {
                 refreshHome(current)
+                refreshSocial(current)
                 if (activeChatId == null && chats.isNotEmpty()) {
                     val first = chats.first()
                     val chat = api("/chat/${first.id}", token = current).optJSONObject("chat")
@@ -239,6 +331,11 @@ private fun DalzzApp() {
             chats = emptyList()
             messages = emptyList()
             activeChatId = null
+            activeDmId = null
+            globalMessages = emptyList()
+            dmConversations = emptyList()
+            notifications = emptyList()
+            unreadNotifications = 0
             tab = "Chat"
         }
     }
@@ -250,35 +347,90 @@ private fun DalzzApp() {
     ) {
         AmbientGlow(Modifier.align(Alignment.TopEnd))
         if (token.isNullOrBlank()) {
-            AuthScreen(
-                mode = authMode,
-                busy = loading,
-                notice = notice,
-                onMode = { authMode = it; notice = "" },
-                onSubmit = { name, username, identity, password ->
-                    scope.launch {
-                        loading = true
-                        notice = ""
-                        try {
-                            val body = JSONObject().put("password", password)
-                            if (authMode == "register") {
-                                body.put("nama", name.trim())
-                                    .put("username", username.trim().lowercase())
-                                    .put("email", identity.trim())
-                            } else {
-                                body.put("identifier", identity.trim())
-                            }
-                            val result = api(if (authMode == "register") "/register" else "/login", "POST", payload = body)
-                            val newToken = result.optString("token")
-                            if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
-                            SessionStore.save(context, newToken)
-                            token = newToken
-                        } catch (e: Exception) {
-                            notice = e.message ?: "Tidak dapat masuk."
-                        } finally { loading = false }
+            if (authMode == "otp") {
+                OtpVerifyScreen(
+                    email = pendingOtpEmail,
+                    busy = loading,
+                    notice = notice,
+                    onVerify = { code ->
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                val result = api(
+                                    "/auth/verify-otp",
+                                    "POST",
+                                    payload = JSONObject()
+                                        .put("purpose", "register")
+                                        .put("email", pendingOtpEmail)
+                                        .put("otp", code)
+                                )
+                                val newToken = result.optString("token")
+                                if (newToken.isBlank()) throw IllegalStateException("Verifikasi berhasil, tetapi server tidak mengirim token login.")
+                                SessionStore.save(context, newToken)
+                                token = newToken
+                                authMode = "login"
+                                pendingOtpEmail = ""
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Verifikasi OTP gagal."
+                            } finally { loading = false }
+                        }
+                    },
+                    onResend = {
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                api("/auth/request-otp", "POST", payload = JSONObject().put("purpose", "register").put("email", pendingOtpEmail))
+                                notice = "Kode OTP baru berhasil diminta. Periksa inbox dan folder spam."
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Gagal mengirim ulang OTP."
+                            } finally { loading = false }
+                        }
+                    },
+                    onBack = { authMode = "register"; notice = "" }
+                )
+            } else {
+                AuthScreen(
+                    mode = authMode,
+                    busy = loading,
+                    notice = notice,
+                    onMode = { authMode = it; notice = "" },
+                    onSubmit = { name, username, identity, password ->
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                if (authMode == "register") {
+                                    val email = identity.trim().lowercase()
+                                    api(
+                                        "/auth/request-otp",
+                                        "POST",
+                                        payload = JSONObject()
+                                            .put("purpose", "register")
+                                            .put("nama", name.trim())
+                                            .put("username", username.trim().lowercase())
+                                            .put("email", email)
+                                            .put("password", password)
+                                    )
+                                    pendingOtpEmail = email
+                                    authMode = "otp"
+                                    notice = "Kode OTP dikirim. Periksa inbox dan folder spam."
+                                } else {
+                                    val body = JSONObject().put("identifier", identity.trim()).put("password", password)
+                                    val result = api("/login", "POST", payload = body)
+                                    val newToken = result.optString("token")
+                                    if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
+                                    SessionStore.save(context, newToken)
+                                    token = newToken
+                                }
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Tidak dapat melanjutkan."
+                            } finally { loading = false }
+                        }
                     }
-                }
-            )
+                )
+            }
         } else {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 TopHeader(
@@ -334,6 +486,138 @@ private fun DalzzApp() {
                         },
                         onHistory = { tab = "Riwayat" }
                     )
+                    "Global" -> GlobalChatScreen(
+                        messages = globalMessages,
+                        busy = loading,
+                        myId = user.optString("id"),
+                        onRefresh = {
+                            val current = token ?: return@GlobalChatScreen
+                            scope.launch {
+                                loading = true
+                                try { refreshSocial(current) } catch (e: Exception) { notice = e.message ?: "Gagal memuat Global Chat." }
+                                finally { loading = false }
+                            }
+                        },
+                        onSend = { text ->
+                            val current = token ?: return@GlobalChatScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    api("/global-chat/messages", "POST", current, JSONObject().put("content", text))
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dikirim." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    "Pesan" -> DirectMessagesScreen(
+                        conversations = dmConversations,
+                        users = dmUsers,
+                        messages = dmMessages,
+                        activeConversationId = activeDmId,
+                        myId = user.optString("id"),
+                        busy = loading,
+                        onSearch = { query ->
+                            val current = token ?: return@DirectMessagesScreen
+                            if (query.trim().length >= 2) scope.launch {
+                                try {
+                                    val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+                                    val rows = api("/users/search?q=$encoded", token = current).optJSONArray("users") ?: JSONArray()
+                                    dmUsers = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        DmUser(row.optString("id"), row.optString("nama"), row.optString("role"), row.optBoolean("is_admin"))
+                                    }
+                                } catch (e: Exception) { notice = e.message ?: "Pencarian gagal." }
+                            } else dmUsers = emptyList()
+                        },
+                        onStart = { peerId ->
+                            val current = token ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    val result = api("/dm/conversations", "POST", current, JSONObject().put("user_id", peerId))
+                                    activeDmId = result.optString("conversation_id")
+                                    dmUsers = emptyList()
+                                    val rows = api("/dm/messages?conversation_id=$activeDmId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Percakapan gagal dibuka." }
+                                finally { loading = false }
+                            }
+                        },
+                        onOpen = { conversationId ->
+                            val current = token ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    activeDmId = conversationId
+                                    val rows = api("/dm/messages?conversation_id=$conversationId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dimuat." }
+                                finally { loading = false }
+                            }
+                        },
+                        onBack = { activeDmId = null; dmMessages = emptyList() },
+                        onSend = { text ->
+                            val current = token ?: return@DirectMessagesScreen
+                            val conversationId = activeDmId ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    api("/dm/messages", "POST", current,
+                                        JSONObject().put("conversation_id", conversationId).put("content", text))
+                                    val rows = api("/dm/messages?conversation_id=$conversationId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dikirim." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    "Notifikasi" -> NotificationsScreen(
+                        notifications = notifications,
+                        unreadCount = unreadNotifications,
+                        busy = loading,
+                        onRefresh = {
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                loading = true
+                                try { refreshSocial(current) } catch (e: Exception) { notice = e.message ?: "Gagal memuat notifikasi." }
+                                finally { loading = false }
+                            }
+                        },
+                        onRead = { id ->
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                try {
+                                    api("/notifications/$id/read", "PATCH", current, JSONObject())
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Gagal memperbarui notifikasi." }
+                            }
+                        },
+                        onReadAll = {
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                try {
+                                    api("/notifications/read-all", "POST", current, JSONObject())
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Gagal memperbarui notifikasi." }
+                            }
+                        }
+                    )
                     "Riwayat" -> HistoryScreen(
                         chats = chats,
                         onOpen = { item ->
@@ -355,6 +639,8 @@ private fun DalzzApp() {
                             }
                         }
                     )
+                    "Lainnya" -> MoreScreen(onSelect = { tab = it })
+                    "Nokos" -> NokosScreen()
                     "Paket" -> PackagesScreen(
                         packages = packages,
                         paymentInfo = paymentInfo,
@@ -387,7 +673,7 @@ private fun DalzzApp() {
                     )
                 }
                 }
-                BottomDock(selected = tab, onSelect = { tab = it })
+                BottomDock(selected = tab, unreadCount = unreadNotifications, onSelect = { tab = it })
             }
         }
         if (loading && token.isNullOrBlank()) {
@@ -411,7 +697,7 @@ private fun AmbientGlow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier = modifier
@@ -493,6 +779,65 @@ private fun AuthScreen(
 }
 
 @Composable
+private fun OtpVerifyScreen(
+    email: String,
+    busy: Boolean,
+    notice: String,
+    onVerify: (String) -> Unit,
+    onResend: () -> Unit,
+    onBack: () -> Unit
+) {
+    var code by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            Modifier.size(76.dp).clip(RoundedCornerShape(25.dp))
+                .background(Brush.linearGradient(listOf(Violet, Cyan))),
+            contentAlignment = Alignment.Center
+        ) { Text("D", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black) }
+        Spacer(Modifier.height(22.dp))
+        Text("DALZZ AI", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text("EMAIL VERIFICATION", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(28.dp))
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Verifikasi email", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text("Masukkan kode 6 digit yang dikirim ke " + email, color = Muted, fontSize = 13.sp)
+                GlassInput(
+                    code,
+                    { value -> code = value.filter(Char::isDigit).take(6) },
+                    "Kode OTP 6 digit",
+                    keyboard = KeyboardType.Number
+                )
+                if (notice.isNotBlank()) Text(notice, color = if (notice.contains("berhasil", true) || notice.contains("dikirim", true)) Cyan else Color(0xFFFFB4AB), fontSize = 12.sp)
+                GradientButton("Verifikasi & buat akun", busy || code.length != 6) {
+                    onVerify(code)
+                }
+                Text(
+                    "Kirim ulang kode",
+                    color = Cyan,
+                    fontSize = 13.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onResend)
+                        .padding(vertical = 8.dp)
+                )
+                Text(
+                    "Kembali ke pendaftaran",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onBack)
+                        .padding(vertical = 5.dp)
+                )
+                Text("Kode berlaku 10 menit. Jangan bagikan kode ini kepada siapa pun.", color = Muted, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlassInput(
     value: String,
     onValue: (String) -> Unit,
@@ -562,7 +907,7 @@ private fun TopHeader(title: String, subtitle: String, onNewChat: () -> Unit, on
 }
 
 @Composable
-private fun DockAction(text: String, onClick: () -> Unit) {
+internal fun DockAction(text: String, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(15.dp))
             .background(Brush.linearGradient(listOf(Color(0xAA343750), Color(0x66171C30))))
@@ -674,7 +1019,7 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(user.optString("nama", "Pengguna"), color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(user.optString("email"), color = Muted, fontSize = 12.sp)
-                Text("Role: ${user.optString("role", "user")}  ·  Paket: ${user.optString("tier", "Free")}", color = Cyan, fontSize = 12.sp)
+                Text("Role: ${if (user.optString("role") == "owner") "owner" else if (user.optInt("akses_admin") == 1) "admin" else "user"}  ·  Paket: ${user.optString("tier", "Free")}", color = Cyan, fontSize = 12.sp)
             }
         }
         GlassCard(Modifier.fillMaxWidth()) {
@@ -692,8 +1037,8 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
 
 
 @Composable
-private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
-    val items = listOf("Chat", "Riwayat", "Paket", "Profil")
+private fun BottomDock(selected: String, unreadCount: Int, onSelect: (String) -> Unit) {
+    val items = listOf("Chat", "Global", "Pesan", "Notifikasi", "Lainnya")
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)
             .clip(RoundedCornerShape(26.dp))
@@ -711,7 +1056,7 @@ private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
                     .clickable { onSelect(item) }.padding(vertical = 11.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(item, color = if (active) Color.White else Muted, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                Text(if (item == "Notifikasi" && unreadCount > 0) "Notifikasi $unreadCount" else item, color = if (active) Color.White else Muted, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
                 if (active) Spacer(Modifier.padding(top = 4.dp).width(15.dp).height(2.dp).clip(CircleShape).background(Cyan))
             }
         }

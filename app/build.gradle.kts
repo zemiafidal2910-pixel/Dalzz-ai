@@ -26,8 +26,8 @@ android {
         applicationId = "com.dalzz.ai"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.2.3"
     }
 
     if (hasStableSigning) {
@@ -76,7 +76,8 @@ tasks.register("prepareDebugApk") {
     dependsOn("assembleDebug")
     doLast {
         val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
-        val renamed = apk.resolveSibling("dalzz-ai.apk")
+        val version = android.defaultConfig.versionName
+        val renamed = apk.resolveSibling("Dalzz-AI-v${version}.apk")
         check(apk.exists()) { "Debug APK not found: ${apk.absolutePath}" }
         apk.copyTo(renamed, overwrite = true)
     }
