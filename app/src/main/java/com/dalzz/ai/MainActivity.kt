@@ -38,6 +38,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -230,6 +231,14 @@ private fun DalzzApp() {
                 row.optString("body"), row.optString("created_at"), row.optInt("is_read") == 1)
         }
         unreadNotifications = noticeResult.optInt("unread_count")
+    }
+
+    LaunchedEffect(token) {
+        val current = token ?: return@LaunchedEffect
+        while (true) {
+            delay(30_000)
+            runCatching { refreshSocial(current) }
+        }
     }
 
     LaunchedEffect(token) {
