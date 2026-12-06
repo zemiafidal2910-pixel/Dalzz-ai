@@ -566,7 +566,7 @@ private fun DalzzApp() {
                     )
                 }
                 }
-                BottomDock(selected = tab, onSelect = { tab = it })
+                BottomDock(selected = tab, unreadCount = unreadNotifications, onSelect = { tab = it })
             }
         }
         if (loading && token.isNullOrBlank()) {
@@ -871,7 +871,7 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
 
 
 @Composable
-private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
+private fun BottomDock(selected: String, unreadCount: Int, onSelect: (String) -> Unit) {
     val items = listOf("Chat", "Global", "Pesan", "Notifikasi", "Lainnya")
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)
@@ -890,7 +890,7 @@ private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
                     .clickable { onSelect(item) }.padding(vertical = 11.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(item, color = if (active) Color.White else Muted, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                Text(if (item == "Notifikasi" && unreadCount > 0) "Notifikasi $unreadCount" else item, color = if (active) Color.White else Muted, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
                 if (active) Spacer(Modifier.padding(top = 4.dp).width(15.dp).height(2.dp).clip(CircleShape).background(Cyan))
             }
         }
