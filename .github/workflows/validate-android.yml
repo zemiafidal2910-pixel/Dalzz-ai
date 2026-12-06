@@ -30,7 +30,7 @@ jobs:
           gradle-version: '8.9'
       - name: Read app version
         run: |
-          APP_VERSION=$(sed -n 's/^[[:space:]]*versionName = "\\([^"]*\\)"/\\1/p' app/build.gradle.kts | head -n 1)
+          APP_VERSION=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"/\1/p' app/build.gradle.kts | head -n 1)
           test -n "$APP_VERSION"
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
       - name: Compile debug APK
