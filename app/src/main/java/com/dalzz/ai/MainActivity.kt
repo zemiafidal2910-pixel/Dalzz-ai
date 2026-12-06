@@ -175,6 +175,7 @@ private fun DalzzApp() {
     var token by remember { mutableStateOf(SessionStore.read(context)) }
     var user by remember { mutableStateOf(JSONObject()) }
     var authMode by remember { mutableStateOf("login") }
+    var pendingOtpEmail by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("Chat") }
     var loading by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -295,35 +296,90 @@ private fun DalzzApp() {
     ) {
         AmbientGlow(Modifier.align(Alignment.TopEnd))
         if (token.isNullOrBlank()) {
-            AuthScreen(
-                mode = authMode,
-                busy = loading,
-                notice = notice,
-                onMode = { authMode = it; notice = "" },
-                onSubmit = { name, username, identity, password ->
-                    scope.launch {
-                        loading = true
-                        notice = ""
-                        try {
-                            val body = JSONObject().put("password", password)
-                            if (authMode == "register") {
-                                body.put("nama", name.trim())
-                                    .put("username", username.trim().lowercase())
-                                    .put("email", identity.trim())
-                            } else {
-                                body.put("identifier", identity.trim())
-                            }
-                            val result = api(if (authMode == "register") "/register" else "/login", "POST", payload = body)
-                            val newToken = result.optString("token")
-                            if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
-                            SessionStore.save(context, newToken)
-                            token = newToken
-                        } catch (e: Exception) {
-                            notice = e.message ?: "Tidak dapat masuk."
-                        } finally { loading = false }
+            if (authMode == "otp") {
+                OtpVerifyScreen(
+                    email = pendingOtpEmail,
+                    busy = loading,
+                    notice = notice,
+                    onVerify = { code ->
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                val result = api(
+                                    "/auth/verify-otp",
+                                    "POST",
+                                    payload = JSONObject()
+                                        .put("purpose", "register")
+                                        .put("email", pendingOtpEmail)
+                                        .put("otp", code)
+                                )
+                                val newToken = result.optString("token")
+                                if (newToken.isBlank()) throw IllegalStateException("Verifikasi berhasil, tetapi server tidak mengirim token login.")
+                                SessionStore.save(context, newToken)
+                                token = newToken
+                                authMode = "login"
+                                pendingOtpEmail = ""
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Verifikasi OTP gagal."
+                            } finally { loading = false }
+                        }
+                    },
+                    onResend = {
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                api("/auth/request-otp", "POST", payload = JSONObject().put("purpose", "register").put("email", pendingOtpEmail))
+                                notice = "Kode OTP baru berhasil diminta. Periksa inbox dan folder spam."
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Gagal mengirim ulang OTP."
+                            } finally { loading = false }
+                        }
+                    },
+                    onBack = { authMode = "register"; notice = "" }
+                )
+            } else {
+                AuthScreen(
+                    mode = authMode,
+                    busy = loading,
+                    notice = notice,
+                    onMode = { authMode = it; notice = "" },
+                    onSubmit = { name, username, identity, password ->
+                        scope.launch {
+                            loading = true
+                            notice = ""
+                            try {
+                                if (authMode == "register") {
+                                    val email = identity.trim().lowercase()
+                                    api(
+                                        "/auth/request-otp",
+                                        "POST",
+                                        payload = JSONObject()
+                                            .put("purpose", "register")
+                                            .put("nama", name.trim())
+                                            .put("username", username.trim().lowercase())
+                                            .put("email", email)
+                                            .put("password", password)
+                                    )
+                                    pendingOtpEmail = email
+                                    authMode = "otp"
+                                    notice = "Kode OTP dikirim. Periksa inbox dan folder spam."
+                                } else {
+                                    val body = JSONObject().put("identifier", identity.trim()).put("password", password)
+                                    val result = api("/login", "POST", payload = body)
+                                    val newToken = result.optString("token")
+                                    if (newToken.isBlank()) throw IllegalStateException("Server tidak mengirim token login.")
+                                    SessionStore.save(context, newToken)
+                                    token = newToken
+                                }
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Tidak dapat melanjutkan."
+                            } finally { loading = false }
+                        }
                     }
-                }
-            )
+                )
+            }
         } else {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 TopHeader(
@@ -668,6 +724,65 @@ private fun AuthScreen(
         }
         Spacer(Modifier.height(18.dp))
         Text("Secure account · DALZZ AI", color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun OtpVerifyScreen(
+    email: String,
+    busy: Boolean,
+    notice: String,
+    onVerify: (String) -> Unit,
+    onResend: () -> Unit,
+    onBack: () -> Unit
+) {
+    var code by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            Modifier.size(76.dp).clip(RoundedCornerShape(25.dp))
+                .background(Brush.linearGradient(listOf(Violet, Cyan))),
+            contentAlignment = Alignment.Center
+        ) { Text("D", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black) }
+        Spacer(Modifier.height(22.dp))
+        Text("DALZZ AI", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Text("EMAIL VERIFICATION", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(28.dp))
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Verifikasi email", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text("Masukkan kode 6 digit yang dikirim ke " + email, color = Muted, fontSize = 13.sp)
+                GlassInput(
+                    code,
+                    { value -> code = value.filter(Char::isDigit).take(6) },
+                    "Kode OTP 6 digit",
+                    keyboard = KeyboardType.Number
+                )
+                if (notice.isNotBlank()) Text(notice, color = if (notice.contains("berhasil", true) || notice.contains("dikirim", true)) Cyan else Color(0xFFFFB4AB), fontSize = 12.sp)
+                GradientButton("Verifikasi & buat akun", busy || code.length != 6) {
+                    onVerify(code)
+                }
+                Text(
+                    "Kirim ulang kode",
+                    color = Cyan,
+                    fontSize = 13.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onResend)
+                        .padding(vertical = 8.dp)
+                )
+                Text(
+                    "Kembali ke pendaftaran",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onBack)
+                        .padding(vertical = 5.dp)
+                )
+                Text("Kode berlaku 10 menit. Jangan bagikan kode ini kepada siapa pun.", color = Muted, fontSize = 10.sp)
+            }
+        }
     }
 }
 
