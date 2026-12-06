@@ -184,6 +184,13 @@ private fun DalzzApp() {
     var packages by remember { mutableStateOf(listOf<PackageItem>()) }
     var paymentInfo by remember { mutableStateOf("") }
     var usage by remember { mutableStateOf(JSONObject()) }
+    var globalMessages by remember { mutableStateOf(listOf<SocialMessage>()) }
+    var dmConversations by remember { mutableStateOf(listOf<DmConversation>()) }
+    var dmUsers by remember { mutableStateOf(listOf<DmUser>()) }
+    var dmMessages by remember { mutableStateOf(listOf<SocialMessage>()) }
+    var activeDmId by remember { mutableStateOf<String?>(null) }
+    var notifications by remember { mutableStateOf(listOf<AppNotification>()) }
+    var unreadNotifications by remember { mutableStateOf(0) }
 
     suspend fun refreshHome(currentToken: String) {
         val me = api("/me", token = currentToken).optJSONObject("user") ?: JSONObject()
@@ -202,12 +209,36 @@ private fun DalzzApp() {
         usage = usageData
     }
 
+    suspend fun refreshSocial(currentToken: String) {
+        val globalRows = api("/global-chat/messages", token = currentToken).optJSONArray("messages") ?: JSONArray()
+        globalMessages = (0 until globalRows.length()).mapNotNull { i ->
+            val row = globalRows.optJSONObject(i) ?: return@mapNotNull null
+            SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+        }
+        val dmRows = api("/dm/conversations", token = currentToken).optJSONArray("conversations") ?: JSONArray()
+        dmConversations = (0 until dmRows.length()).mapNotNull { i ->
+            val row = dmRows.optJSONObject(i) ?: return@mapNotNull null
+            DmConversation(row.optString("id"), row.optString("peer_id"), row.optString("peer_name"),
+                row.optString("last_message"), row.optInt("unread_count"))
+        }
+        val noticeResult = api("/notifications", token = currentToken)
+        val noticeRows = noticeResult.optJSONArray("notifications") ?: JSONArray()
+        notifications = (0 until noticeRows.length()).mapNotNull { i ->
+            val row = noticeRows.optJSONObject(i) ?: return@mapNotNull null
+            AppNotification(row.optString("id"), row.optString("type"), row.optString("title"),
+                row.optString("body"), row.optString("created_at"), row.optInt("is_read") == 1)
+        }
+        unreadNotifications = noticeResult.optInt("unread_count")
+    }
+
     LaunchedEffect(token) {
         val current = token
         if (!current.isNullOrBlank()) {
             loading = true
             try {
                 refreshHome(current)
+                refreshSocial(current)
                 if (activeChatId == null && chats.isNotEmpty()) {
                     val first = chats.first()
                     val chat = api("/chat/${first.id}", token = current).optJSONObject("chat")
@@ -239,6 +270,11 @@ private fun DalzzApp() {
             chats = emptyList()
             messages = emptyList()
             activeChatId = null
+            activeDmId = null
+            globalMessages = emptyList()
+            dmConversations = emptyList()
+            notifications = emptyList()
+            unreadNotifications = 0
             tab = "Chat"
         }
     }
@@ -333,6 +369,138 @@ private fun DalzzApp() {
                             }
                         },
                         onHistory = { tab = "Riwayat" }
+                    )
+                    "Global" -> GlobalChatScreen(
+                        messages = globalMessages,
+                        busy = loading,
+                        myId = user.optString("id"),
+                        onRefresh = {
+                            val current = token ?: return@GlobalChatScreen
+                            scope.launch {
+                                loading = true
+                                try { refreshSocial(current) } catch (e: Exception) { notice = e.message ?: "Gagal memuat Global Chat." }
+                                finally { loading = false }
+                            }
+                        },
+                        onSend = { text ->
+                            val current = token ?: return@GlobalChatScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    api("/global-chat/messages", "POST", current, JSONObject().put("content", text))
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dikirim." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    "Pesan" -> DirectMessagesScreen(
+                        conversations = dmConversations,
+                        users = dmUsers,
+                        messages = dmMessages,
+                        activeConversationId = activeDmId,
+                        myId = user.optString("id"),
+                        busy = loading,
+                        onSearch = { query ->
+                            val current = token ?: return@DirectMessagesScreen
+                            if (query.trim().length >= 2) scope.launch {
+                                try {
+                                    val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+                                    val rows = api("/users/search?q=$encoded", token = current).optJSONArray("users") ?: JSONArray()
+                                    dmUsers = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        DmUser(row.optString("id"), row.optString("nama"), row.optString("role"), row.optBoolean("is_admin"))
+                                    }
+                                } catch (e: Exception) { notice = e.message ?: "Pencarian gagal." }
+                            } else dmUsers = emptyList()
+                        },
+                        onStart = { peerId ->
+                            val current = token ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    val result = api("/dm/conversations", "POST", current, JSONObject().put("user_id", peerId))
+                                    activeDmId = result.optString("conversation_id")
+                                    dmUsers = emptyList()
+                                    val rows = api("/dm/messages?conversation_id=$activeDmId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Percakapan gagal dibuka." }
+                                finally { loading = false }
+                            }
+                        },
+                        onOpen = { conversationId ->
+                            val current = token ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    activeDmId = conversationId
+                                    val rows = api("/dm/messages?conversation_id=$conversationId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dimuat." }
+                                finally { loading = false }
+                            }
+                        },
+                        onBack = { activeDmId = null; dmMessages = emptyList() },
+                        onSend = { text ->
+                            val current = token ?: return@DirectMessagesScreen
+                            val conversationId = activeDmId ?: return@DirectMessagesScreen
+                            scope.launch {
+                                loading = true
+                                try {
+                                    api("/dm/messages", "POST", current,
+                                        JSONObject().put("conversation_id", conversationId).put("content", text))
+                                    val rows = api("/dm/messages?conversation_id=$conversationId", token = current).optJSONArray("messages") ?: JSONArray()
+                                    dmMessages = (0 until rows.length()).mapNotNull { i ->
+                                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                                        SocialMessage(row.optString("id"), row.optString("sender_id"), row.optString("sender_name"),
+                                            row.optString("sender_role"), row.optString("content"), row.optString("created_at"))
+                                    }
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Pesan gagal dikirim." }
+                                finally { loading = false }
+                            }
+                        }
+                    )
+                    "Notifikasi" -> NotificationsScreen(
+                        notifications = notifications,
+                        unreadCount = unreadNotifications,
+                        busy = loading,
+                        onRefresh = {
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                loading = true
+                                try { refreshSocial(current) } catch (e: Exception) { notice = e.message ?: "Gagal memuat notifikasi." }
+                                finally { loading = false }
+                            }
+                        },
+                        onRead = { id ->
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                try {
+                                    api("/notifications/$id/read", "PATCH", current, JSONObject())
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Gagal memperbarui notifikasi." }
+                            }
+                        },
+                        onReadAll = {
+                            val current = token ?: return@NotificationsScreen
+                            scope.launch {
+                                try {
+                                    api("/notifications/read-all", "POST", current, JSONObject())
+                                    refreshSocial(current)
+                                } catch (e: Exception) { notice = e.message ?: "Gagal memperbarui notifikasi." }
+                            }
+                        }
                     )
                     "Riwayat" -> HistoryScreen(
                         chats = chats,
@@ -693,7 +861,7 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
 
 @Composable
 private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
-    val items = listOf("Chat", "Riwayat", "Paket", "Profil")
+    val items = listOf("Chat", "Global", "Pesan", "Notifikasi", "Paket", "Profil")
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)
             .clip(RoundedCornerShape(26.dp))
