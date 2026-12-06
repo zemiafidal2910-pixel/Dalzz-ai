@@ -48,13 +48,13 @@ import java.net.URL
 private const val API_BASE = "https://dalzz-ai-api.g74817014.workers.dev"
 
 private val Night = Color(0xFF070811)
-private val Panel = Color(0xCC171A2B)
-private val PanelStrong = Color(0xFF191C2D)
-private val Violet = Color(0xFF9B7BFF)
-private val Cyan = Color(0xFF62D9F5)
-private val Ink = Color(0xFFF6F4FF)
-private val Muted = Color(0xFF9A9CB2)
-private val Line = Color(0x33FFFFFF)
+internal val Panel = Color(0xCC171A2B)
+internal val PanelStrong = Color(0xFF191C2D)
+internal val Violet = Color(0xFF9B7BFF)
+internal val Cyan = Color(0xFF62D9F5)
+internal val Ink = Color(0xFFF6F4FF)
+internal val Muted = Color(0xFF9A9CB2)
+internal val Line = Color(0x33FFFFFF)
 
 private object SessionStore {
     private const val ALIAS = "dalzz_ai_session_key"
@@ -590,7 +590,7 @@ private fun AmbientGlow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier = modifier
@@ -741,7 +741,7 @@ private fun TopHeader(title: String, subtitle: String, onNewChat: () -> Unit, on
 }
 
 @Composable
-private fun DockAction(text: String, onClick: () -> Unit) {
+internal fun DockAction(text: String, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(15.dp))
             .background(Brush.linearGradient(listOf(Color(0xAA343750), Color(0x66171C30))))
