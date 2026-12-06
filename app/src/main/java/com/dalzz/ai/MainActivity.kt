@@ -1,6 +1,13 @@
 package com.dalzz.ai
 
 import android.os.Bundle
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +53,27 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val API_BASE = "https://dalzz-ai-api.g74817014.workers.dev"
+private const val DALZZ_NOTIFICATION_CHANNEL = "dalzz_updates"
+private const val DALZZ_NOTIFICATION_PERMISSION_REQUEST = 4102
+
+private fun showDalzzNotification(context: android.content.Context, item: AppNotification) {
+    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+    val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
+    val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder(context, DALZZ_NOTIFICATION_CHANNEL)
+    } else {
+        @Suppress("DEPRECATION")
+        Notification.Builder(context)
+    }
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(item.title.ifBlank { "DALZZ AI" })
+        .setContentText(item.body)
+        .setStyle(Notification.BigTextStyle().bigText(item.body))
+        .setAutoCancel(true)
+        .setCategory(Notification.CATEGORY_MESSAGE)
+        .build()
+    manager.notify(item.id.hashCode(), notification)
+}
 
 private val Night = Color(0xFF070811)
 internal val Panel = Color(0xCC171A2B)
@@ -144,10 +172,26 @@ private data class ChatMessage(val content: String, val role: String)
 private data class PackageItem(val id: String, val name: String, val amount: Int, val limit: Int, val tier: String)
 
 class MainActivity : ComponentActivity() {
+    private fun createDalzzNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                DALZZ_NOTIFICATION_CHANNEL,
+                "Notifikasi DALZZ AI",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Pesan baru dan pembaruan akun DALZZ AI" }
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(7, 8, 17)
         window.navigationBarColor = android.graphics.Color.rgb(7, 8, 17)
+        createDalzzNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), DALZZ_NOTIFICATION_PERMISSION_REQUEST)
+        }
         setContent { DalzzTheme { DalzzApp() } }
     }
 }
@@ -192,6 +236,7 @@ private fun DalzzApp() {
     var dmMessages by remember { mutableStateOf(listOf<SocialMessage>()) }
     var activeDmId by remember { mutableStateOf<String?>(null) }
     var notifications by remember { mutableStateOf(listOf<AppNotification>()) }
+    var hasLoadedNotifications by remember { mutableStateOf(false) }
     var unreadNotifications by remember { mutableStateOf(0) }
 
     suspend fun refreshHome(currentToken: String) {
@@ -226,11 +271,17 @@ private fun DalzzApp() {
         }
         val noticeResult = api("/notifications", token = currentToken)
         val noticeRows = noticeResult.optJSONArray("notifications") ?: JSONArray()
-        notifications = (0 until noticeRows.length()).mapNotNull { i ->
+        val latestNotifications = (0 until noticeRows.length()).mapNotNull { i ->
             val row = noticeRows.optJSONObject(i) ?: return@mapNotNull null
             AppNotification(row.optString("id"), row.optString("type"), row.optString("title"),
                 row.optString("body"), row.optString("created_at"), row.optInt("is_read") == 1)
         }
+        if (hasLoadedNotifications) {
+            val knownIds = notifications.map { it.id }.toSet()
+            latestNotifications.filter { it.id !in knownIds }.forEach { showDalzzNotification(context, it) }
+        }
+        notifications = latestNotifications
+        hasLoadedNotifications = true
         unreadNotifications = noticeResult.optInt("unread_count")
     }
 
