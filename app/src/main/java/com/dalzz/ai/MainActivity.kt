@@ -523,6 +523,7 @@ private fun DalzzApp() {
                             }
                         }
                     )
+                    "Lainnya" -> MoreScreen(onSelect = { tab = it })
                     "Nokos" -> NokosScreen()
                     "Paket" -> PackagesScreen(
                         packages = packages,
@@ -862,7 +863,7 @@ private fun ProfileScreen(user: JSONObject, usage: JSONObject, onLogout: () -> U
 
 @Composable
 private fun BottomDock(selected: String, onSelect: (String) -> Unit) {
-    val items = listOf("Chat", "Global", "Pesan", "Notifikasi", "Nokos", "Paket", "Profil")
+    val items = listOf("Chat", "Global", "Pesan", "Notifikasi", "Lainnya")
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)
             .clip(RoundedCornerShape(26.dp))
